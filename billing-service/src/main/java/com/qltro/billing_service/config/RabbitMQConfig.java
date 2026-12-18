@@ -17,7 +17,6 @@ public class RabbitMQConfig {
     public static final String CONTRACT_EXCHANGE = "contract.exchange";
     public static final String CONTRACT_QUEUE = "contract.created.queue";
     public static final String CONTRACT_CREATED_ROUTING_KEY = "contract.created";
-
     public static final String CONTRACT_DLX = "contract.dlx";
     public static final String CONTRACT_DLQ = "contract.created.dlq";
     public static final String CONTRACT_DLQ_ROUTING_KEY = "contract.created.dlq";

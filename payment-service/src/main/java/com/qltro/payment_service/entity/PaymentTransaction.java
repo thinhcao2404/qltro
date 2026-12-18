@@ -13,7 +13,8 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "payment_transactions", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_payment_transaction_code", columnNames = "transaction_code")
+        @UniqueConstraint(name = "uk_payment_transaction_code", columnNames = "transaction_code"),
+        @UniqueConstraint(name = "uk_payment_idempotency_key", columnNames = "idempotency_key")
 })
 @Data
 @NoArgsConstructor
@@ -28,6 +29,9 @@ public class PaymentTransaction {
 
     @Column(name = "transaction_code", nullable = false, length = 64)
     String transactionCode;
+
+    @Column(name = "idempotency_key", length = 100)
+    String idempotencyKey;
 
     @Column(name = "invoice_id", nullable = false)
     Long invoiceId;

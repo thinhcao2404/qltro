@@ -1,14 +1,22 @@
 {
   "info": {
-    "name": "QuanLyTro (QLTro Microservices)",
-    "description": "Postman Collection kiem thu he thong QLTro qua API Gateway (8888) va Actuator Health.",
+    "name": "QuanLyTro (QLTro Microservices - BTL Test Suite)",
+    "description": "Bo kiem thu he thong QLTro cho BTL PTPM Huong dich vu: API, Business, Integration, Negative, Failure/Recovery va Monitoring/Actuator.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     { "key": "gateway", "value": "http://localhost:8888" },
-    { "key": "billing_url", "value": "http://localhost:8084" },
+    { "key": "identity_url", "value": "http://localhost:8080" },
     { "key": "property_url", "value": "http://localhost:8081" },
-    { "key": "token", "value": "" }
+    { "key": "tenant_url", "value": "http://localhost:8082" },
+    { "key": "contract_url", "value": "http://localhost:8083" },
+    { "key": "billing_url", "value": "http://localhost:8084" },
+    { "key": "payment_url", "value": "http://localhost:8086" },
+    { "key": "token", "value": "" },
+    { "key": "contractId", "value": "1" },
+    { "key": "invoiceId", "value": "1" },
+    { "key": "roomId", "value": "2" },
+    { "key": "idempotentTxCode", "value": "" }
   ],
   "auth": {
     "type": "bearer",
@@ -18,103 +26,724 @@
   },
   "item": [
     {
-      "name": "Identity Service",
+      "name": "01. API Testing (TC-API-01..05)",
       "item": [
         {
-          "name": "Login",
+          "name": "TC-API-01 - Login LANDLORD (Save Token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has accessToken', () => pm.expect(body.accessToken).to.be.a('string').and.not.empty);",
+                  "pm.test('Has X-Correlation-Id header', () => pm.response.to.have.header('X-Correlation-Id'));",
+                  "if (body.accessToken) { pm.collectionVariables.set('token', body.accessToken); }"
+                ]
+              }
+            }
+          ],
           "request": {
             "auth": { "type": "noauth" },
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-api-01-login" }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"username\": \"landlord\",\n  \"password\": \"your_landlord_password\"\n}"
             },
             "url": "{{gateway}}/api/v1/auth/login"
           }
-        }
-      ]
-    },
-    {
-      "name": "Property Service",
-      "item": [
+        },
         {
-          "name": "Get Available Rooms",
+          "name": "TC-API-02 - Create Room",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Room created with id', () => pm.expect(body.id).to.exist);",
+                  "if (body.id) { pm.collectionVariables.set('roomId', String(body.id)); }"
+                ]
+              }
+            }
+          ],
           "request": {
-            "auth": { "type": "noauth" },
-            "method": "GET",
-            "url": "{{gateway}}/api/v1/rooms?status=AVAILABLE"
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-api-02-room" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomNumber\": \"P.305\",\n  \"floor\": 3,\n  \"price\": 3200000,\n  \"status\": \"AVAILABLE\",\n  \"description\": \"Phong khep kin day du noi that\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/rooms"
           }
         },
         {
-          "name": "Get Room By ID (Slow Timeout Test)",
+          "name": "TC-API-03 - Get Available Rooms",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Response has content array', () => pm.expect(pm.response.json().content).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
           "request": {
             "auth": { "type": "noauth" },
             "method": "GET",
-            "url": "{{gateway}}/api/v1/rooms/1?slow=true"
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-api-03-rooms" }
+            ],
+            "url": "{{gateway}}/api/v1/rooms?status=AVAILABLE&page=0&size=10"
+          }
+        },
+        {
+          "name": "TC-API-04 - Get Invoices Paginated & Filtered",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Has paginated content', () => pm.expect(pm.response.json().content).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-api-04-invoices" }
+            ],
+            "url": "{{gateway}}/api/v1/invoices?month=11&year=2026&status=UNPAID&page=0&size=10"
+          }
+        },
+        {
+          "name": "TC-API-05 - Get Invoice By ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns invoice details', () => pm.expect(pm.response.json().totalAmount).to.exist);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-api-05-invoice-detail" }
+            ],
+            "url": "{{gateway}}/api/v1/invoices/{{invoiceId}}"
           }
         }
       ]
     },
     {
-      "name": "Contract Service",
+      "name": "02. Business Testing (TC-BUS-01..05)",
       "item": [
         {
-          "name": "Check-in Contract",
+          "name": "TC-BUS-01 - Check-in Contract (Room -> OCCUPIED + Deposit Invoice)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Contract status is ACTIVE', () => pm.expect(body.status).to.eql('ACTIVE'));",
+                  "if (body.id) { pm.collectionVariables.set('contractId', String(body.id)); }"
+                ]
+              }
+            }
+          ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-bus-01-checkin" }
+            ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"roomId\": 2,\n  \"tenantId\": 1,\n  \"deposit\": 3500000,\n  \"startDate\": \"2026-11-01\",\n  \"endDate\": \"2027-10-31\"\n}"
+              "raw": "{\n  \"roomId\": {{roomId}},\n  \"tenantId\": 1,\n  \"deposit\": 3200000,\n  \"startDate\": \"2026-11-01\",\n  \"endDate\": \"2027-10-31\"\n}"
             },
             "url": "{{gateway}}/api/v1/contracts/checkin"
           }
         },
         {
-          "name": "Check-out Contract",
-          "request": {
-            "method": "PATCH",
-            "url": "{{gateway}}/api/v1/contracts/1/checkout"
-          }
-        }
-      ]
-    },
-    {
-      "name": "Billing Service",
-      "item": [
-        {
-          "name": "Create Invoice",
+          "name": "TC-BUS-02 [KB 1] - Create Monthly Invoice (Auto Room & Price)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Auto-filled roomNumber and roomCost', () => {",
+                  "  pm.expect(body.roomNumber).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.roomCost).to.be.above(0);",
+                  "  pm.expect(body.totalAmount).to.be.above(body.roomCost);",
+                  "});",
+                  "if (body.id) { pm.collectionVariables.set('invoiceId', String(body.id)); }"
+                ]
+              }
+            }
+          ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-bus-02-invoice" }
+            ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"contractId\": 1,\n  \"month\": 11,\n  \"year\": 2026,\n  \"oldElec\": 100,\n  \"newElec\": 150,\n  \"waterUsageOrCost\": 4,\n  \"otherCost\": 50000\n}"
+              "raw": "{\n  \"contractId\": {{contractId}},\n  \"month\": 11,\n  \"year\": 2026,\n  \"oldElec\": 100,\n  \"newElec\": 150,\n  \"waterUsageOrCost\": 4,\n  \"otherCost\": 50000\n}"
             },
             "url": "{{gateway}}/api/v1/invoices"
           }
         },
         {
-          "name": "Show Invoices",
+          "name": "TC-BUS-03 [KB 5] - Reject Duplicate Monthly Invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400 Bad Request for duplicate invoice', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
           "request": {
-            "method": "GET",
-            "url": "{{gateway}}/api/v1/invoices?month=11&year=2026&status=UNPAID"
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-bus-03-dup-invoice" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": {{contractId}},\n  \"month\": 11,\n  \"year\": 2026,\n  \"oldElec\": 100,\n  \"newElec\": 150,\n  \"waterUsageOrCost\": 4,\n  \"otherCost\": 50000\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-BUS-04 - Cash Payment (Auto Mark Invoice PAID via RabbitMQ)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('CASH payment is immediately SUCCESS', () => pm.expect(body.status).to.eql('SUCCESS'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-bus-04-cash-payment" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": {{invoiceId}},\n  \"method\": \"CASH\",\n  \"note\": \"Thu tien mat thang 11\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/payments"
+          }
+        },
+        {
+          "name": "TC-BUS-05 - Check-out Contract (Room -> AVAILABLE)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('Contract status is TERMINATED', () => pm.expect(pm.response.json().status).to.eql('TERMINATED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-bus-05-checkout" }
+            ],
+            "url": "{{gateway}}/api/v1/contracts/{{contractId}}/checkout"
           }
         }
       ]
     },
     {
-      "name": "Payment Service",
+      "name": "03. Integration Testing (TC-INT-01..07)",
       "item": [
         {
-          "name": "Create Payment",
+          "name": "TC-INT-01 [KB 1] - Create Invoice Multi-Service (Gateway -> Billing -> Contract & Property)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Resolved data from Contract & Property', () => {",
+                  "  pm.expect(body.roomNumber).to.exist;",
+                  "  pm.expect(body.roomCost).to.be.above(0);",
+                  "});",
+                  "if (body.id) { pm.collectionVariables.set('invoiceId', String(body.id)); }"
+                ]
+              }
+            }
+          ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-int-01-happy" }
+            ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"invoiceId\": 1,\n  \"method\": \"VNPAY\"\n}"
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 12,\n  \"year\": 2026,\n  \"oldElec\": 150,\n  \"newElec\": 210,\n  \"waterUsageOrCost\": 5,\n  \"otherCost\": 30000\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-INT-02 [KB 2] - Provider Returns 404 (Contract Not Found)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 404 Not Found', () => pm.response.to.have.status(404));",
+                  "pm.test('Fast fail without retry (< 2000ms)', () => pm.expect(pm.response.responseTime).to.be.below(2000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-int-02-404" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 99999,\n  \"month\": 12,\n  \"year\": 2026,\n  \"oldElec\": 100,\n  \"newElec\": 120,\n  \"waterUsageOrCost\": 3,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-INT-03 [KB 2] - Provider Business Error (Room Not Available)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-int-03-occupied" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": 1,\n  \"tenantId\": 1,\n  \"deposit\": 3000000,\n  \"startDate\": \"2026-12-01\",\n  \"endDate\": \"2027-11-30\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/contracts/checkin"
+          }
+        },
+        {
+          "name": "TC-INT-04 [KB 4] - Slow Provider via Consumer (Delay 5s > Timeout 3s + Retry)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 503 Service Unavailable on timeout', () => pm.response.to.have.status(503));",
+                  "pm.test('Did not hang forever (< 9000ms for 2x3s timeout + 300ms backoff)', () => {",
+                  "  pm.expect(pm.response.responseTime).to.be.above(3000);",
+                  "  pm.expect(pm.response.responseTime).to.be.below(9000);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Simulate-Delay-Ms", "value": "5000" },
+              { "key": "X-Correlation-Id", "value": "tc-int-04-slow-provider" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 10,\n  \"year\": 2026,\n  \"oldElec\": 50,\n  \"newElec\": 80,\n  \"waterUsageOrCost\": 3,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-INT-05 [KB 4] - Slow Provider via API Gateway CircuitBreaker (?slow=true)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 503 Service Unavailable from Gateway Fallback', () => pm.response.to.have.status(503));",
+                  "pm.test('Gateway TimeLimiter cut off around 3s (< 5000ms)', () => pm.expect(pm.response.responseTime).to.be.below(5000));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-int-05-gw-slow" }
+            ],
+            "url": "{{gateway}}/api/v1/rooms/1?slow=true"
+          }
+        },
+        {
+          "name": "TC-INT-06a [KB 5] - Payment Idempotency-Key (First Call -> 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('idempotentReplay is false on first call', () => pm.expect(body.idempotentReplay).to.eql(false));",
+                  "if (body.transactionCode) { pm.collectionVariables.set('idempotentTxCode', body.transactionCode); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "pay-idem-btl-001" },
+              { "key": "X-Correlation-Id", "value": "tc-int-06a-idem-first" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": {{invoiceId}},\n  \"method\": \"BANK_TRANSFER\",\n  \"note\": \"Kiem thu Idempotency-Key lan 1\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/payments"
+          }
+        },
+        {
+          "name": "TC-INT-06b [KB 5] - Payment Idempotency-Key (Replay Call -> 200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK on replay', () => pm.response.to.have.status(200));",
+                  "pm.test('Has X-Idempotent-Replay: true', () => pm.expect(pm.response.headers.get('X-Idempotent-Replay')).to.eql('true'));",
+                  "const body = pm.response.json();",
+                  "pm.test('idempotentReplay is true and same transactionCode', () => {",
+                  "  pm.expect(body.idempotentReplay).to.eql(true);",
+                  "  pm.expect(body.transactionCode).to.eql(pm.collectionVariables.get('idempotentTxCode'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "pay-idem-btl-001" },
+              { "key": "X-Correlation-Id", "value": "tc-int-06b-idem-replay" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": {{invoiceId}},\n  \"method\": \"BANK_TRANSFER\",\n  \"note\": \"Kiem thu Idempotency-Key lan 2\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/payments"
+          }
+        },
+        {
+          "name": "TC-INT-07 [KB 7] - Correlation ID End-to-End Trace",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Echoes exact X-Correlation-Id header', () => {",
+                  "  pm.expect(pm.response.headers.get('X-Correlation-Id')).to.eql('trace-btl-e2e-001');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "trace-btl-e2e-001" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 9,\n  \"year\": 2026,\n  \"oldElec\": 10,\n  \"newElec\": 40,\n  \"waterUsageOrCost\": 3,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Negative Testing (TC-NEG-01..04)",
+      "item": [
+        {
+          "name": "TC-NEG-01 - Invalid Electricity Reading (newElec < oldElec)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-neg-01-elec" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 8,\n  \"year\": 2026,\n  \"oldElec\": 200,\n  \"newElec\": 150,\n  \"waterUsageOrCost\": 3,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-NEG-02 - Missing Required Fields (@Valid)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-neg-02-validation" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"month\": 15,\n  \"year\": 2026\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-NEG-03 - Reuse Idempotency-Key With Different Invoice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "pay-idem-btl-001" },
+              { "key": "X-Correlation-Id", "value": "tc-neg-03-idem-conflict" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": 9999,\n  \"method\": \"BANK_TRANSFER\",\n  \"note\": \"Dung trung key cho hoa don khac\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/payments"
+          }
+        },
+        {
+          "name": "TC-NEG-04 - Unauthorized Request Without JWT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 401 Unauthorized', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [
+              { "key": "X-Correlation-Id", "value": "tc-neg-04-noauth" }
+            ],
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Failure & Recovery Testing (KB 3 & KB 6)",
+      "item": [
+        {
+          "name": "TC-FAIL-01 [KB 3] - Stop property-service -> Create Invoice (Expect 503)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 503 Service Unavailable', () => pm.response.to.have.status(503));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-fail-01-stop-property" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 7,\n  \"year\": 2026,\n  \"oldElec\": 10,\n  \"newElec\": 30,\n  \"waterUsageOrCost\": 2,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-REC-01 [KB 6] - Start property-service -> Create Invoice Recovery (Expect 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created after property-service recovered', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-rec-01-start-property" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": 1,\n  \"month\": 7,\n  \"year\": 2026,\n  \"oldElec\": 10,\n  \"newElec\": 30,\n  \"waterUsageOrCost\": 2,\n  \"otherCost\": 0\n}"
+            },
+            "url": "{{gateway}}/api/v1/invoices"
+          }
+        },
+        {
+          "name": "TC-FAIL-02 [KB 3] - Stop billing-service -> Create Payment (Expect 503)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 503 Service Unavailable', () => pm.response.to.have.status(503));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-fail-02-stop-billing" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": {{invoiceId}},\n  \"method\": \"BANK_TRANSFER\",\n  \"note\": \"Kiem thu khi billing-service dung\"\n}"
+            },
+            "url": "{{gateway}}/api/v1/payments"
+          }
+        },
+        {
+          "name": "TC-REC-02 [KB 6] - Start billing-service -> Create Payment Recovery (Expect 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201 Created after billing-service recovered', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-Id", "value": "tc-rec-02-start-billing" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invoiceId\": {{invoiceId}},\n  \"method\": \"BANK_TRANSFER\",\n  \"note\": \"Kiem thu phuc hoi sau khi billing-service chay lai\"\n}"
             },
             "url": "{{gateway}}/api/v1/payments"
           }
@@ -122,10 +751,24 @@
       ]
     },
     {
-      "name": "Actuator Health",
+      "name": "06. Monitoring & Actuator (NV 3)",
       "item": [
         {
-          "name": "API Gateway Health",
+          "name": "MON-01 - API Gateway Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
           "request": {
             "auth": { "type": "noauth" },
             "method": "GET",
@@ -133,7 +776,21 @@
           }
         },
         {
-          "name": "Billing Service Health",
+          "name": "MON-02 - Billing Health Overall",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
           "request": {
             "auth": { "type": "noauth" },
             "method": "GET",
@@ -141,11 +798,129 @@
           }
         },
         {
-          "name": "Property Service Health",
+          "name": "MON-03 - Billing Liveness Probe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Liveness 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{billing_url}}/actuator/health/liveness"
+          }
+        },
+        {
+          "name": "MON-04 - Billing Readiness Probe (DB + RabbitMQ)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Readiness 200 UP with db & rabbit', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{billing_url}}/actuator/health/readiness"
+          }
+        },
+        {
+          "name": "MON-05 - Property Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
           "request": {
             "auth": { "type": "noauth" },
             "method": "GET",
             "url": "{{property_url}}/actuator/health"
+          }
+        },
+        {
+          "name": "MON-06 - Payment Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 UP', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().status).to.eql('UP');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{payment_url}}/actuator/health"
+          }
+        },
+        {
+          "name": "MON-07 - Billing Metrics (Authorized LANDLORD -> 200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 OK for LANDLORD', () => pm.response.to.have.status(200));",
+                  "pm.test('Has http.server.requests metric', () => pm.expect(pm.response.json().name).to.eql('http.server.requests'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{billing_url}}/actuator/metrics/http.server.requests"
+          }
+        },
+        {
+          "name": "MON-08 - Billing Metrics (No Auth -> 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 401 Unauthorized when no JWT', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{billing_url}}/actuator/metrics/http.server.requests"
           }
         }
       ]

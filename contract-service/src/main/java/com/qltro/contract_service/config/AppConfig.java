@@ -1,5 +1,8 @@
 package com.qltro.contract_service.config;
 
+import com.qltro.contract_service.filter.CorrelationIdLoggingFilter;
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
@@ -10,11 +13,15 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.Duration;
 
 @Configuration
 public class AppConfig {
+
+    private static final String SIMULATE_DELAY_HEADER = "X-Simulate-Delay-Ms";
 
     @Bean
     @LoadBalanced
@@ -42,6 +49,17 @@ public class AppConfig {
                     Authentication auth = SecurityContextHolder.getContext().getAuthentication();
                     if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
                         request.getHeaders().setBearerAuth(jwt.getTokenValue());
+                    }
+                    String correlationId = MDC.get(CorrelationIdLoggingFilter.MDC_KEY);
+                    if (correlationId != null && !correlationId.isBlank()) {
+                        request.getHeaders().set(CorrelationIdLoggingFilter.CORRELATION_ID_HEADER, correlationId);
+                    }
+                    if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                        HttpServletRequest currentRequest = attrs.getRequest();
+                        String delay = currentRequest.getHeader(SIMULATE_DELAY_HEADER);
+                        if (delay != null && !delay.isBlank()) {
+                            request.getHeaders().set(SIMULATE_DELAY_HEADER, delay.trim());
+                        }
                     }
                     return execution.execute(request, body);
                 })

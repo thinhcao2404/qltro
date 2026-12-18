@@ -1,26 +1,32 @@
 package com.qltro.payment_service.service;
 
-import com.qltro.payment_service.config.VnPayConfig;
-import com.qltro.payment_service.dto.event.PaymentCompletedEvent;
-import com.qltro.payment_service.dto.response.VnPayIpnResponse;
+import com.qltro.payment_service.dto.request.PaymentCreateRequest;
+import com.qltro.payment_service.dto.response.InvoiceSummary;
+import com.qltro.payment_service.dto.response.PaymentResponse;
 import com.qltro.payment_service.entity.PaymentTransaction;
 import com.qltro.payment_service.enums.PaymentMethod;
 import com.qltro.payment_service.enums.PaymentStatus;
+import com.qltro.payment_service.exception.BadRequestException;
+import com.qltro.payment_service.exception.ResourceNotFoundException;
 import com.qltro.payment_service.repository.PaymentTransactionRepository;
-import com.qltro.payment_service.util.VnPayUtil;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
+import org.mockito.Answers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.math.BigDecimal;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -33,138 +39,135 @@ class PaymentServiceTest {
 
     @Mock
     private PaymentTransactionRepository paymentRepository;
-    @Mock
+    @Mock(answer = Answers.RETURNS_DEEP_STUBS)
     private RestClient billingServiceRestClient;
-    @Mock
+    @Mock(answer = Answers.RETURNS_DEEP_STUBS)
     private RestClient contractServiceRestClient;
     @Mock
-    private ApplicationEventPublisher eventPublisher;
-
-    private VnPayConfig vnPayConfig;
     private VnPayService vnPayService;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+    @Mock
+    private HttpServletRequest httpRequest;
+
     private PaymentService paymentService;
 
     @BeforeEach
     void setUp() {
-        vnPayConfig = new VnPayConfig();
-        vnPayConfig.setTmnCode("TESTTMN1");
-        vnPayConfig.setHashSecret("TEST_SECRET_123456");
-        vnPayConfig.setPayUrl("https://sandbox.vnpayment.vn/paymentv2/vpcpay.html");
-        vnPayConfig.setReturnUrl("http://localhost:8888/api/v1/payments/vnpay-return");
-        vnPayService = new VnPayService(vnPayConfig);
         paymentService = new PaymentService(
-                paymentRepository, billingServiceRestClient, contractServiceRestClient, vnPayService, eventPublisher);
+                paymentRepository,
+                billingServiceRestClient,
+                contractServiceRestClient,
+                vnPayService,
+                eventPublisher);
+    }
+
+    private Jwt landlordJwt() {
+        return new Jwt(
+                "token",
+                Instant.now(),
+                Instant.now().plusSeconds(3600),
+                Map.of("alg", "HS256"),
+                Map.of("sub", "landlord", "role", "LANDLORD"));
     }
 
     @Test
-    void handleVnPayIpn_validSuccess_updatesStatusAndPublishesEvent() {
-        PaymentTransaction tx = PaymentTransaction.builder()
-                .id(1L)
-                .transactionCode("PAY20261120001")
-                .invoiceId(15L)
-                .contractId(4L)
-                .amount(new BigDecimal("3500000.00"))
-                .method(PaymentMethod.VNPAY)
+    void createPayment_returnsExistingTransactionOnIdempotentReplay() {
+        PaymentCreateRequest req = new PaymentCreateRequest();
+        req.setInvoiceId(10L);
+        req.setMethod(PaymentMethod.BANK_TRANSFER);
+
+        PaymentTransaction existing = PaymentTransaction.builder()
+                .id(55L)
+                .transactionCode("PAY20261218000001ABCDEF")
+                .idempotencyKey("idem-key-001")
+                .invoiceId(10L)
+                .contractId(3L)
+                .amount(new BigDecimal("3500000"))
+                .method(PaymentMethod.BANK_TRANSFER)
                 .status(PaymentStatus.PENDING)
                 .build();
 
-        when(paymentRepository.findByTransactionCode("PAY20261120001")).thenReturn(Optional.of(tx));
-        when(paymentRepository.save(any(PaymentTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentRepository.findByIdempotencyKey("idem-key-001"))
+                .thenReturn(Optional.of(existing));
 
-        Map<String, String> params = signIpnParams(Map.of(
-                "vnp_TxnRef", "PAY20261120001",
-                "vnp_Amount", "350000000",
-                "vnp_ResponseCode", "00",
-                "vnp_TransactionStatus", "00",
-                "vnp_TransactionNo", "14556677"
-        ));
+        PaymentResponse res = paymentService.createPayment(req, "idem-key-001", landlordJwt(), httpRequest);
 
-        VnPayIpnResponse response = paymentService.handleVnPayIpn(params);
-
-        assertEquals("00", response.getRspCode());
-        assertEquals(PaymentStatus.SUCCESS, tx.getStatus());
-        assertEquals("14556677", tx.getGatewayTransactionNo());
-        assertNotNull(tx.getPaidAt());
-
-        ArgumentCaptor<PaymentCompletedEvent> eventCaptor = ArgumentCaptor.forClass(PaymentCompletedEvent.class);
-        verify(eventPublisher).publishEvent(eventCaptor.capture());
-        assertEquals(15L, eventCaptor.getValue().getInvoiceId());
+        assertEquals(55L, res.getId());
+        assertEquals("PAY20261218000001ABCDEF", res.getTransactionCode());
+        assertEquals("idem-key-001", res.getIdempotencyKey());
+        assertEquals(Boolean.TRUE, res.getIdempotentReplay());
+        verify(paymentRepository, never()).save(any());
+        verifyNoInteractions(billingServiceRestClient);
     }
 
     @Test
-    void handleVnPayIpn_invalidSignature_returns97() {
-        VnPayIpnResponse response = paymentService.handleVnPayIpn(Map.of(
-                "vnp_TxnRef", "PAY20261120001",
-                "vnp_SecureHash", "badhash"
-        ));
+    void createPayment_rejectsIdempotencyKeyReuseWithDifferentInvoice() {
+        PaymentCreateRequest req = new PaymentCreateRequest();
+        req.setInvoiceId(99L);
+        req.setMethod(PaymentMethod.BANK_TRANSFER);
 
-        assertEquals("97", response.getRspCode());
-        verifyNoInteractions(paymentRepository, eventPublisher);
-    }
-
-    @Test
-    void handleVnPayIpn_amountMismatch_returns04() {
-        PaymentTransaction tx = PaymentTransaction.builder()
-                .transactionCode("PAY20261120001")
-                .invoiceId(15L)
-                .contractId(4L)
-                .amount(new BigDecimal("3500000.00"))
-                .method(PaymentMethod.VNPAY)
+        PaymentTransaction existing = PaymentTransaction.builder()
+                .id(55L)
+                .transactionCode("PAY20261218000001ABCDEF")
+                .idempotencyKey("idem-key-001")
+                .invoiceId(10L)
+                .method(PaymentMethod.BANK_TRANSFER)
                 .status(PaymentStatus.PENDING)
                 .build();
-        when(paymentRepository.findByTransactionCode("PAY20261120001")).thenReturn(Optional.of(tx));
 
-        Map<String, String> params = signIpnParams(Map.of(
-                "vnp_TxnRef", "PAY20261120001",
-                "vnp_Amount", "10000000",
-                "vnp_ResponseCode", "00",
-                "vnp_TransactionStatus", "00"
-        ));
+        when(paymentRepository.findByIdempotencyKey("idem-key-001"))
+                .thenReturn(Optional.of(existing));
 
-        VnPayIpnResponse response = paymentService.handleVnPayIpn(params);
-
-        assertEquals("04", response.getRspCode());
-        assertEquals(PaymentStatus.PENDING, tx.getStatus());
-        verifyNoInteractions(eventPublisher);
+        assertThrows(BadRequestException.class,
+                () -> paymentService.createPayment(req, "idem-key-001", landlordJwt(), httpRequest));
+        verify(paymentRepository, never()).save(any());
     }
 
     @Test
-    void handleVnPayIpn_alreadyConfirmed_returns02() {
-        PaymentTransaction tx = PaymentTransaction.builder()
-                .transactionCode("PAY20261120001")
-                .invoiceId(15L)
-                .contractId(4L)
-                .amount(new BigDecimal("3500000.00"))
-                .method(PaymentMethod.VNPAY)
-                .status(PaymentStatus.SUCCESS)
-                .build();
-        when(paymentRepository.findByTransactionCode("PAY20261120001")).thenReturn(Optional.of(tx));
+    void createPayment_retriesTransientBillingErrorAndSucceeds() {
+        PaymentCreateRequest req = new PaymentCreateRequest();
+        req.setInvoiceId(10L);
+        req.setMethod(PaymentMethod.BANK_TRANSFER);
 
-        Map<String, String> params = signIpnParams(Map.of(
-                "vnp_TxnRef", "PAY20261120001",
-                "vnp_Amount", "350000000",
-                "vnp_ResponseCode", "00",
-                "vnp_TransactionStatus", "00"
-        ));
+        when(paymentRepository.findByIdempotencyKey("idem-key-002")).thenReturn(Optional.empty());
+        when(billingServiceRestClient.get()
+                .uri("/api/v1/invoices/{id}", 10L)
+                .retrieve()
+                .body(InvoiceSummary.class))
+                .thenThrow(new ResourceAccessException("Read timed out"))
+                .thenReturn(new InvoiceSummary(10L, 3L, "P.101", new BigDecimal("3500000"), "UNPAID"));
+        when(paymentRepository.existsByInvoiceIdAndStatus(10L, PaymentStatus.SUCCESS)).thenReturn(false);
+        when(paymentRepository.findByInvoiceIdAndStatus(10L, PaymentStatus.PENDING)).thenReturn(List.of());
+        when(paymentRepository.save(any(PaymentTransaction.class))).thenAnswer(inv -> {
+            PaymentTransaction tx = inv.getArgument(0);
+            tx.setId(88L);
+            return tx;
+        });
 
-        VnPayIpnResponse response = paymentService.handleVnPayIpn(params);
+        PaymentResponse res = paymentService.createPayment(req, "idem-key-002", landlordJwt(), httpRequest);
 
-        assertEquals("02", response.getRspCode());
-        verifyNoInteractions(eventPublisher);
+        assertEquals(88L, res.getId());
+        assertEquals("idem-key-002", res.getIdempotencyKey());
+        assertEquals(Boolean.FALSE, res.getIdempotentReplay());
+        verify(paymentRepository).save(any(PaymentTransaction.class));
     }
 
-    private Map<String, String> signIpnParams(Map<String, String> raw) {
-        String query = VnPayUtil.buildSignedQuery(raw, vnPayConfig.getHashSecret());
-        Map<String, String> result = new HashMap<>();
-        for (String pair : query.split("&")) {
-            int idx = pair.indexOf('=');
-            if (idx > 0) {
-                result.put(
-                        URLDecoder.decode(pair.substring(0, idx), StandardCharsets.US_ASCII),
-                        URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.US_ASCII)
-                );
-            }
-        }
-        return result;
+    @Test
+    void createPayment_doesNotRetryOnBilling404() {
+        PaymentCreateRequest req = new PaymentCreateRequest();
+        req.setInvoiceId(999L);
+        req.setMethod(PaymentMethod.BANK_TRANSFER);
+
+        when(billingServiceRestClient.get()
+                .uri("/api/v1/invoices/{id}", 999L)
+                .retrieve()
+                .body(InvoiceSummary.class))
+                .thenThrow(new RestClientResponseException(
+                        "Not Found", 404, "Not Found", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8));
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> paymentService.createPayment(req, null, landlordJwt(), httpRequest));
+        verify(paymentRepository, never()).save(any());
     }
 }

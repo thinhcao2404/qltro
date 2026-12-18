@@ -1,5 +1,7 @@
 package com.qltro.tenant_service.config;
 
+import com.qltro.tenant_service.filter.CorrelationIdLoggingFilter;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
@@ -31,6 +33,17 @@ public class AppConfig {
     public RestClient contractRestClient(
             @LoadBalanced RestClient.Builder builder,
             @Value("${contract.service.url}") String baseUrl) {
+        return buildInternalClient(builder, baseUrl);
+    }
+
+    @Bean
+    public RestClient identityRestClient(
+            @LoadBalanced RestClient.Builder builder,
+            @Value("${identity.service.url}") String baseUrl) {
+        return buildInternalClient(builder, baseUrl);
+    }
+
+    private RestClient buildInternalClient(RestClient.Builder builder, String baseUrl) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
         factory.setReadTimeout(Duration.ofSeconds(3));
 
@@ -42,25 +55,9 @@ public class AppConfig {
                     if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
                         request.getHeaders().setBearerAuth(jwt.getTokenValue());
                     }
-                    return execution.execute(request, body);
-                })
-                .build();
-    }
-
-    @Bean
-    public RestClient identityRestClient(
-            @LoadBalanced RestClient.Builder builder,
-            @Value("${identity.service.url}") String baseUrl) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory();
-        factory.setReadTimeout(Duration.ofSeconds(3));
-
-        return builder.clone()
-                .baseUrl(baseUrl)
-                .requestFactory(factory)
-                .requestInterceptor((request, body, execution) -> {
-                    Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-                    if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
-                        request.getHeaders().setBearerAuth(jwt.getTokenValue());
+                    String correlationId = MDC.get(CorrelationIdLoggingFilter.MDC_KEY);
+                    if (correlationId != null && !correlationId.isBlank()) {
+                        request.getHeaders().set(CorrelationIdLoggingFilter.CORRELATION_ID_HEADER, correlationId);
                     }
                     return execution.execute(request, body);
                 })

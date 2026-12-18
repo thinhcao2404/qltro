@@ -17,6 +17,7 @@ import com.qltro.billing_service.repository.UtilityConfigRepository;
 import com.qltro.billing_service.util.PageResponseUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -48,6 +49,12 @@ public class BillingService {
     private final RestClient contractServiceRestClient;
     private final RestClient propertyServiceRestClient;
     private final BillingMapper  billingMapper;
+
+    @Value("${app.client.retry.max-attempts:2}")
+    private int retryMaxAttempts = 2;
+
+    @Value("${app.client.retry.backoff-ms:300}")
+    private long retryBackoffMs = 300L;
 
     public InvoiceDetailResponse getTotalAmount(Long billingId) {
         BillInvoice bill = billInvoiceRepository.findById(billingId)
@@ -198,22 +205,68 @@ public class BillingService {
 
     private <T> T fetchExternal(
             RestClient client, String uri, Class<T> type, String entityLabel, String serviceName, Object... uriVars) {
-        try {
-            T result = client.get().uri(uri, uriVars).retrieve().body(type);
-            if (result == null) {
-                throw new ResourceNotFoundException("Không tìm thấy " + entityLabel);
-            }
-            return result;
-        } catch (RestClientResponseException e) {
-            if (e.getStatusCode() == HttpStatus.NOT_FOUND) {
-                throw new ResourceNotFoundException("Không tìm thấy " + entityLabel);
-            }
-            if (e.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE) {
+        int maxAttempts = Math.max(1, retryMaxAttempts);
+        long backoffMs = Math.max(0L, retryBackoffMs);
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            long startNanos = System.nanoTime();
+            try {
+                T result = client.get().uri(uri, uriVars).retrieve().body(type);
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                if (result == null) {
+                    throw new ResourceNotFoundException("Không tìm thấy " + entityLabel);
+                }
+                log.info("Gọi GET {}{} thành công (attempt={}/{}, durationMs={})",
+                        serviceName, uri, attempt, maxAttempts, durationMs);
+                return result;
+            } catch (RestClientResponseException e) {
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                int status = e.getStatusCode().value();
+                if (e.getStatusCode() == HttpStatus.NOT_FOUND) {
+                    log.warn("Provider {} trả 404 cho GET {} (durationMs={}), không retry.", serviceName, uri, durationMs);
+                    throw new ResourceNotFoundException("Không tìm thấy " + entityLabel);
+                }
+                boolean retryableStatus = status == HttpStatus.BAD_GATEWAY.value()
+                        || status == HttpStatus.SERVICE_UNAVAILABLE.value()
+                        || status == HttpStatus.GATEWAY_TIMEOUT.value();
+                if (retryableStatus && attempt < maxAttempts) {
+                    log.warn("Provider {} trả {} cho GET {} (attempt={}/{}, durationMs={}), thử lại sau {}ms...",
+                            serviceName, status, uri, attempt, maxAttempts, durationMs, backoffMs);
+                    sleepBackoff(backoffMs);
+                    continue;
+                }
+                if (e.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE) {
+                    log.error("Provider {} trả 503 sau {} lần gọi GET {} (durationMs={}).",
+                            serviceName, attempt, uri, durationMs);
+                    throw new ServiceUnavailableException(serviceName + " hiện không khả dụng.");
+                }
+                log.error("Provider {} trả lỗi HTTP {} cho GET {} (durationMs={}), không retry.",
+                        serviceName, status, uri, durationMs);
+                throw new ExternalServiceException("Lỗi từ " + serviceName + ": " + status);
+            } catch (IllegalStateException | RestClientException e) {
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                if (attempt < maxAttempts) {
+                    log.warn("Lỗi kết nối/timeout khi gọi GET {}{} (attempt={}/{}, durationMs={}): {}. Thử lại sau {}ms...",
+                            serviceName, uri, attempt, maxAttempts, durationMs, e.getMessage(), backoffMs);
+                    sleepBackoff(backoffMs);
+                    continue;
+                }
+                log.error("Gọi GET {}{} thất bại sau {} lần thử (durationMs={}): {}",
+                        serviceName, uri, attempt, durationMs, e.getMessage());
                 throw new ServiceUnavailableException(serviceName + " hiện không khả dụng.");
             }
-            throw new ExternalServiceException("Lỗi từ " + serviceName + ": " + e.getStatusCode().value());
-        } catch (IllegalStateException | RestClientException e) {
-            throw new ServiceUnavailableException(serviceName + " hiện không khả dụng.");
+        }
+        throw new ServiceUnavailableException(serviceName + " hiện không khả dụng.");
+    }
+
+    private void sleepBackoff(long backoffMs) {
+        if (backoffMs <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(backoffMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 

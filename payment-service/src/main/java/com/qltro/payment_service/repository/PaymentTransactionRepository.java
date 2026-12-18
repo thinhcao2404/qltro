@@ -13,6 +13,8 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
 
     Optional<PaymentTransaction> findByTransactionCode(String transactionCode);
 
+    Optional<PaymentTransaction> findByIdempotencyKey(String idempotencyKey);
+
     boolean existsByInvoiceIdAndStatus(Long invoiceId, PaymentStatus status);
 
     List<PaymentTransaction> findByInvoiceIdAndStatus(Long invoiceId, PaymentStatus status);

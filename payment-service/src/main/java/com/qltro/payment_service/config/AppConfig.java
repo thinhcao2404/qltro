@@ -1,5 +1,7 @@
 package com.qltro.payment_service.config;
 
+import com.qltro.payment_service.filter.CorrelationIdLoggingFilter;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
@@ -53,6 +55,10 @@ public class AppConfig {
                     Authentication auth = SecurityContextHolder.getContext().getAuthentication();
                     if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
                         request.getHeaders().setBearerAuth(jwt.getTokenValue());
+                    }
+                    String correlationId = MDC.get(CorrelationIdLoggingFilter.MDC_KEY);
+                    if (correlationId != null && !correlationId.isBlank()) {
+                        request.getHeaders().set(CorrelationIdLoggingFilter.CORRELATION_ID_HEADER, correlationId);
                     }
                     return execution.execute(request, body);
                 })

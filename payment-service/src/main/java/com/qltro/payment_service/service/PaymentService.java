@@ -17,6 +17,7 @@ import com.qltro.payment_service.util.VnPayUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -38,6 +39,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -53,11 +55,51 @@ public class PaymentService {
     private final VnPayService vnPayService;
     private final ApplicationEventPublisher eventPublisher;
 
+    @Value("${app.client.retry.max-attempts:2}")
+    private int retryMaxAttempts = 2;
+
+    @Value("${app.client.retry.backoff-ms:300}")
+    private long retryBackoffMs = 300L;
+
     @Transactional
     public PaymentResponse createPayment(PaymentCreateRequest request, Jwt jwt, HttpServletRequest httpRequest) {
+        return createPayment(request, null, jwt, httpRequest);
+    }
+
+    @Transactional
+    public PaymentResponse createPayment(
+            PaymentCreateRequest request,
+            String idempotencyKey,
+            Jwt jwt,
+            HttpServletRequest httpRequest) {
         boolean isLandlord = hasRole(jwt, "LANDLORD");
         if (request.getMethod() == PaymentMethod.CASH && !isLandlord) {
             throw new AccessDeniedException("Chỉ chủ trọ mới được ghi nhận thanh toán tiền mặt.");
+        }
+
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+        if (normalizedKey != null) {
+            Optional<PaymentTransaction> existingOpt = paymentRepository.findByIdempotencyKey(normalizedKey);
+            if (existingOpt.isPresent()) {
+                PaymentTransaction existing = existingOpt.get();
+                if (!isLandlord) {
+                    Long callerTenantId = extractTenantId(jwt);
+                    if (callerTenantId == null || !callerTenantId.equals(existing.getTenantId())) {
+                        throw new AccessDeniedException("Bạn không có quyền truy cập giao dịch này.");
+                    }
+                }
+                if (!existing.getInvoiceId().equals(request.getInvoiceId())
+                        || existing.getMethod() != request.getMethod()) {
+                    throw new BadRequestException("Idempotency-Key đã được sử dụng cho yêu cầu thanh toán khác.");
+                }
+                log.info("Phát hiện request thanh toán lặp với Idempotency-Key={} -> trả về giao dịch cũ transactionCode={} (status={}).",
+                        normalizedKey, existing.getTransactionCode(), existing.getStatus());
+                String replayUrl = (existing.getMethod() == PaymentMethod.VNPAY
+                        && existing.getStatus() == PaymentStatus.PENDING)
+                        ? vnPayService.buildPaymentUrl(existing, VnPayUtil.getClientIp(httpRequest))
+                        : null;
+                return toResponse(existing, replayUrl, true);
+            }
         }
 
         InvoiceSummary invoice = fetchInvoice(request.getInvoiceId());
@@ -86,6 +128,7 @@ public class PaymentService {
 
         PaymentTransaction tx = PaymentTransaction.builder()
                 .transactionCode(generateTransactionCode())
+                .idempotencyKey(normalizedKey)
                 .invoiceId(invoice.id())
                 .contractId(invoice.contractId())
                 .tenantId(tenantId)
@@ -107,7 +150,18 @@ public class PaymentService {
             publishCompletedEvent(saved);
         }
 
-        return toResponse(saved, paymentUrl);
+        return toResponse(saved, paymentUrl, normalizedKey != null ? Boolean.FALSE : null);
+    }
+
+    private String normalizeIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return null;
+        }
+        String trimmed = idempotencyKey.trim();
+        if (trimmed.length() > 100) {
+            throw new BadRequestException("Idempotency-Key không được vượt quá 100 ký tự.");
+        }
+        return trimmed;
     }
 
     @Transactional
@@ -310,28 +364,70 @@ public class PaymentService {
     }
 
     private InvoiceSummary fetchInvoice(Long invoiceId) {
-        try {
-            InvoiceSummary invoice = billingServiceRestClient.get()
-                    .uri("/api/v1/invoices/{id}", invoiceId)
-                    .retrieve()
-                    .body(InvoiceSummary.class);
-            if (invoice == null) {
-                throw new ResourceNotFoundException("Không tìm thấy hóa đơn ID: " + invoiceId);
-            }
-            return invoice;
-        } catch (RestClientResponseException e) {
-            if (e.getStatusCode() == HttpStatus.NOT_FOUND) {
-                throw new ResourceNotFoundException("Không tìm thấy hóa đơn ID: " + invoiceId);
-            }
-            if (e.getStatusCode() == HttpStatus.FORBIDDEN) {
-                throw new AccessDeniedException("Bạn không có quyền thanh toán hóa đơn này.");
-            }
-            if (e.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE) {
+        int maxAttempts = Math.max(1, retryMaxAttempts);
+        long backoffMs = Math.max(0L, retryBackoffMs);
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            long startNanos = System.nanoTime();
+            try {
+                InvoiceSummary invoice = billingServiceRestClient.get()
+                        .uri("/api/v1/invoices/{id}", invoiceId)
+                        .retrieve()
+                        .body(InvoiceSummary.class);
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                if (invoice == null) {
+                    throw new ResourceNotFoundException("Không tìm thấy hóa đơn ID: " + invoiceId);
+                }
+                log.info("Gọi GET billing-service/api/v1/invoices/{} thành công (attempt={}/{}, durationMs={})",
+                        invoiceId, attempt, maxAttempts, durationMs);
+                return invoice;
+            } catch (RestClientResponseException e) {
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                int status = e.getStatusCode().value();
+                if (e.getStatusCode() == HttpStatus.NOT_FOUND) {
+                    log.warn("billing-service trả 404 cho hóa đơn {} (durationMs={}), không retry.", invoiceId, durationMs);
+                    throw new ResourceNotFoundException("Không tìm thấy hóa đơn ID: " + invoiceId);
+                }
+                if (e.getStatusCode() == HttpStatus.FORBIDDEN) {
+                    throw new AccessDeniedException("Bạn không có quyền thanh toán hóa đơn này.");
+                }
+                boolean retryable = status == HttpStatus.BAD_GATEWAY.value()
+                        || status == HttpStatus.SERVICE_UNAVAILABLE.value()
+                        || status == HttpStatus.GATEWAY_TIMEOUT.value();
+                if (retryable && attempt < maxAttempts) {
+                    log.warn("billing-service trả {} cho hóa đơn {} (attempt={}/{}, durationMs={}), thử lại sau {}ms...",
+                            status, invoiceId, attempt, maxAttempts, durationMs, backoffMs);
+                    sleepBackoff(backoffMs);
+                    continue;
+                }
+                if (e.getStatusCode() == HttpStatus.SERVICE_UNAVAILABLE) {
+                    throw new ServiceUnavailableException("billing-service hiện không khả dụng.");
+                }
+                throw new ExternalServiceException("Lỗi từ billing-service: " + status);
+            } catch (IllegalStateException | RestClientException e) {
+                long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
+                if (attempt < maxAttempts) {
+                    log.warn("Lỗi kết nối/timeout khi gọi billing-service cho hóa đơn {} (attempt={}/{}, durationMs={}): {}. Thử lại sau {}ms...",
+                            invoiceId, attempt, maxAttempts, durationMs, e.getMessage(), backoffMs);
+                    sleepBackoff(backoffMs);
+                    continue;
+                }
+                log.error("Gọi billing-service cho hóa đơn {} thất bại sau {} lần thử (durationMs={}): {}",
+                        invoiceId, attempt, durationMs, e.getMessage());
                 throw new ServiceUnavailableException("billing-service hiện không khả dụng.");
             }
-            throw new ExternalServiceException("Lỗi từ billing-service: " + e.getStatusCode().value());
-        } catch (IllegalStateException | RestClientException e) {
-            throw new ServiceUnavailableException("billing-service hiện không khả dụng.");
+        }
+        throw new ServiceUnavailableException("billing-service hiện không khả dụng.");
+    }
+
+    private void sleepBackoff(long backoffMs) {
+        if (backoffMs <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(backoffMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -386,9 +482,15 @@ public class PaymentService {
     }
 
     private PaymentResponse toResponse(PaymentTransaction tx, String paymentUrl) {
+        return toResponse(tx, paymentUrl, null);
+    }
+
+    private PaymentResponse toResponse(PaymentTransaction tx, String paymentUrl, Boolean idempotentReplay) {
         return PaymentResponse.builder()
                 .id(tx.getId())
                 .transactionCode(tx.getTransactionCode())
+                .idempotencyKey(tx.getIdempotencyKey())
+                .idempotentReplay(idempotentReplay)
                 .invoiceId(tx.getInvoiceId())
                 .contractId(tx.getContractId())
                 .tenantId(tx.getTenantId())
