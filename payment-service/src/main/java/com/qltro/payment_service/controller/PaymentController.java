@@ -30,10 +30,16 @@ public class PaymentController {
     @PreAuthorize("hasAnyRole('LANDLORD', 'TENANT')")
     public ResponseEntity<PaymentResponse> createPayment(
             @Valid @RequestBody PaymentCreateRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @AuthenticationPrincipal Jwt jwt,
             HttpServletRequest httpRequest) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(paymentService.createPayment(request, jwt, httpRequest));
+        PaymentResponse response = paymentService.createPayment(request, idempotencyKey, jwt, httpRequest);
+        if (Boolean.TRUE.equals(response.getIdempotentReplay())) {
+            return ResponseEntity.ok()
+                    .header("X-Idempotent-Replay", "true")
+                    .body(response);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
     @PatchMapping("/{transactionCode}/confirm")

@@ -1,5 +1,6 @@
 package com.qltro.contract_service.service;
 
+import com.qltro.contract_service.client.PropertyClient;
 import com.qltro.contract_service.config.RabbitMQConfig;
 import com.qltro.contract_service.dto.ContractCreatedEvent;
 import com.qltro.contract_service.dto.ContractCreatedEvent;
@@ -41,9 +42,9 @@ import java.util.Map;
 @Slf4j
 public class ContractService {
     private final ContractRepository contractRepository;
-    private final RestClient restClient;
     private final ContractMapper contractMapper;
     private final ApplicationEventPublisher eventPublisher;
+    private final PropertyClient propertyClient;
 
     public ContractAgreement  findContractAgreementById(Long id){
         return contractRepository.findById(id).
@@ -158,10 +159,7 @@ public class ContractService {
         Boolean isAvailable = false;
 
         try{
-            isAvailable = restClient.get()
-                    .uri("/api/v1/rooms/internal/check-status/{id}", contractCreateRequest.getRoomId())
-                    .retrieve()
-                    .body(Boolean.class);
+            isAvailable = propertyClient.isRoomAvailable(contractCreateRequest.getRoomId());
         } catch (ResourceAccessException | IllegalStateException e) {
             throw new ServiceUnavailableException("Dịch vụ quản lý phòng hiện không khả dụng. Vui lòng thử lại sau.");
         } catch (RestClientResponseException e) {
@@ -194,12 +192,7 @@ public class ContractService {
 
     private void updateRoomStatus(Long roomId, String status, String genericErrorMessage) {
         try {
-            restClient.patch()
-                    .uri("/api/v1/rooms/internal/{roomId}/status", roomId)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("status", status))
-                    .retrieve()
-                    .toBodilessEntity();
+            propertyClient.updateRoomStatus(roomId, status);
         } catch (ResourceAccessException | IllegalStateException e) {
             throw new ServiceUnavailableException("Dịch vụ quản lý phòng hiện không khả dụng. Vui lòng thử lại sau.");
         } catch (RestClientResponseException e) {

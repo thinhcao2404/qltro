@@ -18,6 +18,8 @@ import java.time.LocalDateTime;
 public class PaymentResponse {
     Long id;
     String transactionCode;
+    String idempotencyKey;
+    Boolean idempotentReplay;
     Long invoiceId;
     Long contractId;
     Long tenantId;

@@ -9,6 +9,8 @@ import com.qltro.billing_service.dto.response.RoomSummary;
 import com.qltro.billing_service.entity.BillInvoice;
 import com.qltro.billing_service.entity.UtilityConfig;
 import com.qltro.billing_service.exception.BadRequestException;
+import com.qltro.billing_service.exception.ResourceNotFoundException;
+import com.qltro.billing_service.exception.ServiceUnavailableException;
 import com.qltro.billing_service.mapper.BillingMapper;
 import com.qltro.billing_service.repository.BillInvoiceRepository;
 import com.qltro.billing_service.repository.UtilityConfigRepository;
@@ -24,9 +26,13 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
@@ -231,5 +237,83 @@ class BillingServiceTest {
         assertEquals(new BigDecimal("200000"), report.getTotalWaterRevenue());
         assertEquals(new BigDecimal("50000"), report.getTotalOtherRevenue());
         assertEquals(new BigDecimal("9700000"), report.getGrandTotalRevenue());
+    }
+
+    @Test
+    void createMonthlyInvoice_retriesTransientTimeoutAndSucceeds() {
+        InvoiceCreateRequest req = InvoiceCreateRequest.builder()
+                .contractId(10L).month(12).year(2026)
+                .oldElec(new BigDecimal("100")).newElec(new BigDecimal("120"))
+                .waterUsageOrCost(new BigDecimal("2")).otherCost(BigDecimal.ZERO)
+                .build();
+
+        when(billInvoiceRepository.existsByContractIdAndMonthAndYear(10L, 12, 2026)).thenReturn(false);
+        when(contractServiceRestClient.get()
+                .uri("/api/v1/contracts/{contractId}", 10L)
+                .retrieve()
+                .body(ContractSummary.class))
+                .thenThrow(new ResourceAccessException("Read timed out"))
+                .thenReturn(new ContractSummary(10L, 5L, 2L, "ACTIVE"));
+        when(propertyServiceRestClient.get()
+                .uri("/api/v1/rooms/{id}", 5L)
+                .retrieve()
+                .body(RoomSummary.class))
+                .thenReturn(new RoomSummary(5L, "P.201", new BigDecimal("3000000")));
+        when(utilityConfigRepository.findByServiceCode("ELEC"))
+                .thenReturn(Optional.of(UtilityConfig.builder()
+                        .serviceCode("ELEC").unitPrice(new BigDecimal("3500")).unitType("KWH").isActive(true).build()));
+        when(utilityConfigRepository.findByServiceCode("WATER"))
+                .thenReturn(Optional.of(UtilityConfig.builder()
+                        .serviceCode("WATER").unitPrice(new BigDecimal("20000")).unitType("M3").isActive(true).build()));
+        when(billInvoiceRepository.save(any(BillInvoice.class))).thenAnswer(inv -> {
+            BillInvoice b = inv.getArgument(0);
+            b.setId(2L);
+            return b;
+        });
+
+        InvoiceDetailResponse res = billingService.createMonthlyInvoice(req);
+
+        assertEquals(2L, res.getId());
+        assertEquals(new BigDecimal("3110000"), res.getTotalAmount());
+        verify(billInvoiceRepository).save(any(BillInvoice.class));
+    }
+
+    @Test
+    void createMonthlyInvoice_doesNotRetryOn404NotFound() {
+        InvoiceCreateRequest req = InvoiceCreateRequest.builder()
+                .contractId(999L).month(12).year(2026)
+                .oldElec(new BigDecimal("100")).newElec(new BigDecimal("120"))
+                .waterUsageOrCost(new BigDecimal("2")).otherCost(BigDecimal.ZERO)
+                .build();
+
+        when(billInvoiceRepository.existsByContractIdAndMonthAndYear(999L, 12, 2026)).thenReturn(false);
+        when(contractServiceRestClient.get()
+                .uri("/api/v1/contracts/{contractId}", 999L)
+                .retrieve()
+                .body(ContractSummary.class))
+                .thenThrow(new RestClientResponseException(
+                        "Not Found", 404, "Not Found", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8));
+
+        assertThrows(ResourceNotFoundException.class, () -> billingService.createMonthlyInvoice(req));
+        verify(billInvoiceRepository, never()).save(any());
+    }
+
+    @Test
+    void createMonthlyInvoice_throwsServiceUnavailableAfterRetryExhausted() {
+        InvoiceCreateRequest req = InvoiceCreateRequest.builder()
+                .contractId(10L).month(12).year(2026)
+                .oldElec(new BigDecimal("100")).newElec(new BigDecimal("120"))
+                .waterUsageOrCost(new BigDecimal("2")).otherCost(BigDecimal.ZERO)
+                .build();
+
+        when(billInvoiceRepository.existsByContractIdAndMonthAndYear(10L, 12, 2026)).thenReturn(false);
+        when(contractServiceRestClient.get()
+                .uri("/api/v1/contracts/{contractId}", 10L)
+                .retrieve()
+                .body(ContractSummary.class))
+                .thenThrow(new ResourceAccessException("Read timed out"));
+
+        assertThrows(ServiceUnavailableException.class, () -> billingService.createMonthlyInvoice(req));
+        verify(billInvoiceRepository, never()).save(any());
     }
 }
